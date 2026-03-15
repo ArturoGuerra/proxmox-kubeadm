@@ -1,0 +1,68 @@
+# Nvidia runtime sysext extension for Flatcar Linux.
+#
+# Activated when a node has `flags: [nvidia]` in cluster.yaml.
+# Merges these units, files, and links into the node's Ignition config.
+#
+# Approach: official prebuilt sysext from extensions.flatcar.org
+#   - Ignition writes the versioned .raw file and sysupdate config at first boot
+#   - A symlink in /etc/extensions/ activates it via systemd-sysext at every boot
+#   - systemd-sysupdate.timer checks for new versions periodically; on update it
+#     rewrites the symlink and sets /run/reboot-required to signal a safe reboot
+#
+# Kernel modules: built into the Flatcar kernel and signed with the ephemeral
+# kernel signing key — Secure Boot compatible. No runtime compilation needed.
+#
+# To update the driver version:
+#   1. Change NVIDIA_VERSION below (filename, source URL, and symlink target).
+#   2. Re-apply Terraform — Ignition re-provisions on the next VM rebuild.
+#      For existing nodes, systemd-sysupdate will pull the new version
+#      automatically on its next run and set /run/reboot-required.
+
+# NVIDIA_VERSION = "v1.17.9"
+
+storage_files:
+  # Versioned sysext image — downloaded by Ignition at provisioning time.
+  - path: "/opt/extensions/nvidia-runtime/nvidia-runtime-v1.17.9-x86-64.raw"
+    mode: 420
+    contents:
+      source: "https://extensions.flatcar.org/extensions/nvidia-runtime-v1.17.9-x86-64.raw"
+
+  # sysupdate transfer config — tells systemd-sysupdate where to fetch updates
+  # and how to manage the versioned files under /opt/extensions/nvidia-runtime/.
+  - path: "/etc/sysupdate.nvidia-runtime.d/nvidia-runtime.conf"
+    mode: 420
+    contents:
+      source: "https://extensions.flatcar.org/extensions/nvidia-runtime.conf"
+
+  # Required stub so systemd-sysupdate doesn't error on the base sysupdate.d
+  # directory having no transfer definitions of its own.
+  - path: "/etc/sysupdate.d/noop.conf"
+    mode: 420
+    contents:
+      source: "https://extensions.flatcar.org/extensions/noop.conf"
+
+storage_links:
+  # Stable name that systemd-sysext scans in /etc/extensions/.
+  # Points at the current versioned image; systemd-sysupdate rewrites this
+  # symlink when a newer version is downloaded.
+  - path: "/etc/extensions/nvidia-runtime.raw"
+    target: "/opt/extensions/nvidia-runtime/nvidia-runtime-v1.17.9-x86-64.raw"
+    hard: false
+
+systemd_units:
+  # Periodic update check — runs systemd-sysupdate on a timer.
+  - name: "systemd-sysupdate.timer"
+    enabled: true
+
+  # Dropin: run nvidia-runtime sysupdate as part of the sysupdate pass.
+  # Captures the symlink before and after; if it changed (new version landed),
+  # touches /run/reboot-required so the node can be drained and rebooted safely.
+  - name: "systemd-sysupdate.service"
+    dropins:
+      - name: "nvidia-runtime.conf"
+        contents: |
+          [Service]
+          ExecStartPre=/usr/bin/sh -c "readlink --canonicalize /etc/extensions/nvidia-runtime.raw > /tmp/nvidia-runtime"
+          ExecStartPre=/usr/lib/systemd/systemd-sysupdate -C nvidia-runtime update
+          ExecStartPost=/usr/bin/sh -c "readlink --canonicalize /etc/extensions/nvidia-runtime.raw > /tmp/nvidia-runtime-new"
+          ExecStartPost=/usr/bin/sh -c "if ! cmp --silent /tmp/nvidia-runtime /tmp/nvidia-runtime-new; then touch /run/reboot-required; fi"

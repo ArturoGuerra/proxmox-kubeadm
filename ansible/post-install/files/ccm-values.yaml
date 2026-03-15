@@ -1,0 +1,16 @@
+# Helm values for sergelogvinov/proxmox-cloud-controller-manager
+# https://github.com/sergelogvinov/proxmox-cloud-controller-manager
+
+# Reference the secret created by the playbook
+existingConfigSecret: proxmox-cloud-config
+
+# Run CCM only on control-plane nodes
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    effect: NoSchedule
+  - key: node.cloudprovider.kubernetes.io/uninitialized
+    effect: NoSchedule
+    value: "true"

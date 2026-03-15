@@ -1,0 +1,196 @@
+cluster:
+    name: "mycluster"
+    region: "dc1" # topology.kubernetes.io/region label applied by Proxmox CCM
+
+proxmox:
+    endpoint: "https://pve.example.com:8006"
+    insecure: true # set false if using a valid TLS certificate
+
+kubernetes:
+    version: "1.34.3"                                        # no v prefix
+    cni: flannel
+    pod_cidr: "fd64:beef:95::/56,10.95.0.0/16"              # ipv6,ipv4
+    service_cidr: "fd64:beef:96::/112,10.96.0.0/16"         # ipv6,ipv4
+    node_prefix_v4: 24
+    node_prefix_v6: 64
+    node_cidr: "fd10:b00b:face:20::/64,10.10.20.0/24"       # ipv6,ipv4
+
+flatcar:
+    # Find the latest stable version at:
+    # https://stable.release.flatcar-linux.net/amd64-usr/
+    image_url: "https://stable.release.flatcar-linux.net/amd64-usr/current/flatcar_production_proxmoxve_image.img"
+    # Must have "Import" content type enabled on this storage pool:
+    # Datacenter → Storage → <pool> → Edit → Content → Import
+    image_datastore: "local"
+    ssh_authorized_keys:
+        - "ssh-ed25519 AAAA... user@host"
+    ntp_servers:
+        - "time.cloudflare.com"
+
+# Named VM sizes — referenced by nodes via `size: <name>`.
+# Explicit cpu_cores / memory_mb / disk_gb / balloon_mb on a node override the size values.
+sizes:
+    small:
+        cpu_cores: 2
+        memory_mb: 4096
+        disk_gb: 50
+        balloon_mb: 2048  # minimum memory QEMU balloon can reclaim to (omit = same as memory_mb)
+    medium:
+        cpu_cores: 4
+        memory_mb: 8192
+        disk_gb: 80
+        balloon_mb: 4096
+    large:
+        cpu_cores: 8
+        memory_mb: 16384
+        disk_gb: 100
+        balloon_mb: 8192
+
+# Node definitions — each maps to one Proxmox VM.
+#
+# VM names are generated automatically:
+#   <cluster>-<role_abbrev>-<size>[-<feature>...]-<index:02d>
+#   e.g. mycluster-cp-small-01, mycluster-worker-large-01, mycluster-worker-large-nvidia-01
+# Nodes with the same role+size+feature set are indexed by ascending vm_id.
+#
+# Required per node:
+#   vm_id:              Unique Proxmox VM ID
+#   role:               controlplane | worker
+#   proxmox_node:       Proxmox node to place this VM on
+#   datastore:          Storage pool for VM disks/EFI
+#   snippets_datastore: Storage pool for Ignition snippets (must support "snippets" content type)
+#   interfaces:         List of network interfaces
+#
+# Optional per node:
+#   features:     List of feature names — each must have a matching extensions/<feature>.yaml.
+#                 Features load extra Ignition config and are applied as Proxmox tags.
+#   ansible_host: Override SSH target (default: first IPv4, then IPv6, then generated name)
+#   hostpci:      SR-IOV VF passthrough via Proxmox resource mappings
+#
+# Sizing (one of):
+#   size:      Named size from the sizes section above
+#   cpu_cores + memory_mb + disk_gb + balloon_mb: explicit values; override the matching size field
+#
+# Interface fields:
+#   name:     Interface name matched by networkd [Match] Name= (e.g. "eth0")
+#   ipam:     REQUIRED — pool name from ipam.pools
+#   bridge:   Proxmox bridge (e.g. "vmbr0") — omit for SR-IOV VF passthrough
+#   vlan_id:  optional VLAN tag
+#   mtu:      optional MTU
+nodes:
+    # --- Control Plane ---
+    - vm_id: 100
+      role: controlplane
+      size: small
+      proxmox_node: "pve01"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: controlplane_pool
+
+    - vm_id: 101
+      role: controlplane
+      size: small
+      proxmox_node: "pve02"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: controlplane_pool
+
+    - vm_id: 102
+      role: controlplane
+      size: small
+      proxmox_node: "pve03"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: controlplane_pool
+
+    # --- Workers ---
+    - vm_id: 110
+      role: worker
+      size: large
+      proxmox_node: "pve01"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: worker_pool
+
+    - vm_id: 111
+      role: worker
+      size: large
+      proxmox_node: "pve02"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: worker_pool
+
+    # --- GPU / Specialized nodes ---
+    # Generated name: mycluster-worker-large-nvidia-01
+    - vm_id: 112
+      role: worker
+      size: large
+      cpu_cores: 16       # override: more cores than large provides
+      disk_gb: 200        # override: larger disk for model storage
+      proxmox_node: "pve03"
+      datastore: "local-lvm"
+      snippets_datastore: "local"
+      features:
+          - nvidia
+      hostpci:
+          - mapping: "nvidia-gpu"   # Proxmox resource mapping name
+            pcie: true
+            rombar: true
+      interfaces:
+          - name: eth0
+            bridge: "vmbr0"
+            ipam: worker_pool
+
+ccm:
+    enabled: true
+    chart_version: "0.2.5"     # sergelogvinov/proxmox-cloud-controller-manager
+    network_mode: "qemu"        # reads node IPs from QEMU guest agent
+    ipv6_support_disabled: false
+
+# IPAM — allocates addresses for interfaces that set `ipam: <pool_name>`.
+# Allocation within a pool is sorted by (vm_id, interface_index) for stable,
+# deterministic assignment.
+#
+# Providers:
+#   local    Sequential dual-stack allocation from a configured subnet.
+#   dhcp     Interface uses DHCP/RA — no extra config needed.
+ipam:
+    pools:
+        - name: controlplane_pool
+          provider: local
+          local:
+              v4_subnet: "10.10.20.0/24"
+              v4_gateway: "10.10.20.1"
+              v4_range: "101:5"   # start_offset:max_count → .101–.105
+              v6_subnet: "fd00:cafe:face:20::/64"
+              v6_gateway: "fd00:cafe:face:20::1"
+              v6_range: "101:5"   # → ::101–::105
+
+        - name: worker_pool
+          provider: local
+          local:
+              v4_subnet: "10.10.20.0/24"
+              v4_gateway: "10.10.20.1"
+              v4_range: "110:50"  # → .110–.141
+              v6_subnet: "fd00:cafe:face:20::/64"
+              v6_gateway: "fd00:cafe:face:20::1"
+              v6_range: "110:50"  # → ::110–::141
+
+        # DHCP example:
+        # - name: storage_dhcp
+        #   provider: dhcp

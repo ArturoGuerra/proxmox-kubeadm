@@ -1,0 +1,43 @@
+# ── Terraform ────────────────────────────────────────────────────────────────
+terraform/.terraform/
+terraform/terraform.tfstate
+terraform/terraform.tfstate.backup
+terraform/terraform.tfstate.d/
+*.tfplan
+
+# ── Cluster config — contains site-specific IPs, credentials refs, topology ──
+cluster.yaml
+!cluster.yaml.example
+
+# ── Secrets — NEVER commit ───────────────────────────────────────────────────
+# Catch all tfvars (auto or manual) — only .example files are safe to track
+*.tfvars
+!*.tfvars.example
+# Generic secret file types
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# ── Generated Ansible inventory (rebuilt from terraform output) ───────────────
+ansible/inventory/
+
+# ── Kubeconfig (contains cluster credentials) ────────────────────────────────
+ansible/artifacts/
+*.kubeconfig
+kubeconfig
+admin.conf
+
+# ── Claude Code local settings ───────────────────────────────────────────────
+.claude/
+
+# ── Editor / OS ──────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
